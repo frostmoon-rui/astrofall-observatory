@@ -106,9 +106,9 @@ export function createExpansionArena(mode,resume={},capacity=getRoomCapacity(mod
   }
   function input(id,value){
     const p=players.get(id);
-    if(!p) return;
-    if(Number.isSafeInteger(value.seq) && value.seq>0){
-      if(value.seq<=(p.inputSeq||0)) return;
+    if(!p || !value || typeof value!=='object' || Array.isArray(value)) return;
+    if(value.seq!==undefined){
+      if(!Number.isSafeInteger(value.seq) || value.seq<=(p.inputSeq || 0)) return;
       p.inputSeq=value.seq;
     }
     const action=Number.isSafeInteger(value.action) && value.action>(p.lastAction||0);

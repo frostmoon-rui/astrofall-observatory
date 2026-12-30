@@ -91,9 +91,9 @@ export function createLegacyArena(mode,resume={},capacity=6) {
   function leave(id){players.delete(id);}
   function input(id,value){
     const p=players.get(id);
-    if(!p)return;
-    if(Number.isSafeInteger(value.seq) && value.seq>0){
-      if(value.seq<=(p.inputSeq || 0)) return;
+    if(!p || !value || typeof value!=='object' || Array.isArray(value)) return;
+    if(value.seq!==undefined){
+      if(!Number.isSafeInteger(value.seq) || value.seq<=(p.inputSeq || 0)) return;
       p.inputSeq=value.seq;
     }
     p.lastInput=clock;

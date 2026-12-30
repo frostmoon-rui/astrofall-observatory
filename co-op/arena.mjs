@@ -85,10 +85,13 @@ export function createArena(mode, resume = {}) {
   }
   function input(id, value) {
     const player = players.get(id);
-    if (!player) return;
+    if (!player || !value || typeof value !== 'object' || Array.isArray(value)) return;
+    if (value.seq !== undefined) {
+      if (!Number.isSafeInteger(value.seq) || value.seq <= (player.inputSeq || 0)) return;
+      player.inputSeq=value.seq;
+    }
     player.lastInput=clock;
     if(value.act!==true && !player.actQueued) player.actUsed=false;
-    if (Number.isSafeInteger(value.seq) && value.seq>0) player.inputSeq=value.seq;
     player.jumpQueued ||= value.jump === true && !player.input.jump;
     const newAction=Number.isSafeInteger(value.action) && value.action>(player.lastAction || 0);
     if(newAction || (value.act===true && !player.input.act)) player.actUsed=false;

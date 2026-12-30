@@ -63,11 +63,12 @@ export function createGameServer() {
       socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
       return;
     }
-    if (!room) {
-      room={arena:createArena(mode),peers:new Set()};
-      rooms.set(key,room);
-    }
     sockets.handleUpgrade(request,socket,head,ws => {
+      // Only successful WebSocket handshakes may allocate a room.
+      if (!room) {
+        room={arena:createArena(mode),peers:new Set()};
+        rooms.set(key,room);
+      }
       const id=randomUUID();
       if (!room.arena.join(id)) {ws.close(1013);return;}
       room.peers.add(ws);
@@ -80,10 +81,10 @@ export function createGameServer() {
         const now=Date.now();
         if (now>=windowUntil) {windowUntil=now+1000;count=0;}
         if (++count>40) {ws.close(1008);return;}
-        if (isBinary) return;
+        if (isBinary) {ws.close(1003);return;}
         let state;
         try {state=JSON.parse(raw.toString());} catch {return;}
-        if (state && typeof state === 'object') room.arena.input(id,state);
+        if (state && typeof state === 'object' && !Array.isArray(state)) room.arena.input(id,state);
       });
       ws.on('close',()=>{
         room.arena.leave(id);
