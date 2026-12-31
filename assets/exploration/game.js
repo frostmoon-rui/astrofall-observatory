@@ -180,22 +180,24 @@
   let hasSavedGame = false;
 
   function normalizeSave(input) {
-    if (!input || input.version !== 3 || !Object.hasOwn(ROOMS, input.roomId)) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || input.version !== 3 || !Object.hasOwn(ROOMS, input.roomId)) {
       throw new Error('Invalid observatory save');
     }
     const result = defaultState();
     result.started = input.version === 3 ? input.started === true : true;
     result.roomId = input.roomId;
     for (const [key, allowed] of Object.entries(savedLists)) {
-      if (input[key] === undefined) continue;
+      if (!Object.hasOwn(input, key) || input[key] === undefined) continue;
       if (!Array.isArray(input[key]) || input[key].length > allowed.size * 2 || input[key].some(item => !allowed.has(item))) {
         throw new Error('Invalid observatory save list');
       }
       result[key] = [...new Set(input[key])];
     }
-    if (input.phases && typeof input.phases === 'object') {
+    if (Object.hasOwn(input, 'phases') && input.phases && typeof input.phases === 'object' && !Array.isArray(input.phases)) {
       for (const id of Object.keys(ROOMS)) {
-        if (input.phases[id] === 0 || input.phases[id] === 1) result.phases[id] = input.phases[id];
+        if (Object.hasOwn(input.phases, id) && (input.phases[id] === 0 || input.phases[id] === 1)) {
+          result.phases[id] = input.phases[id];
+        }
       }
     }
     if (languages.includes(input.lang)) result.lang = input.lang;
@@ -547,7 +549,7 @@
   function renderMapModal() {
     const grid = document.getElementById('map-grid');
     const mapCard = grid.closest('.modal-card');
-    grid.innerHTML = '';
+    grid.textContent = '';
     const byPos = {};
     Object.values(ROOMS).forEach(r => { byPos[`${r.gx},${r.gy}`] = r; });
     const xmin = Math.min(...Object.values(ROOMS).map(room => room.gx));
@@ -602,7 +604,7 @@
   function renderHintModal() {
     if (!currentRoom) return;
     const container = document.getElementById('hint-content');
-    container.innerHTML = '';
+    container.textContent = '';
     const tier = hintUnlocked[currentRoom.id] || 0;
     const list = (currentRoom.hints && (currentRoom.hints[state.lang] || currentRoom.hints.zh)) || [];
     const labels = [t('tier1'), t('tier2'), t('tier3')];
@@ -611,7 +613,9 @@
       box.className = 'hint-tier';
       const head = document.createElement('div');
       head.className = 'hint-tier-head';
-      head.innerHTML = `<span>${labels[idx]}</span>`;
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = labels[idx];
+      head.appendChild(labelSpan);
       const body = document.createElement('div');
       body.className = 'hint-body';
       if (idx < tier) {

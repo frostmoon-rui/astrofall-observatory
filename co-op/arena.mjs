@@ -60,19 +60,25 @@ export function gatePads(index, count) {
   return Array.from({length:count}, (_, slot) => pad(index*SPAN + 536 + slot*41,GROUND,32));
 }
 
+const MAX_STEP_DT = 0.1;
+const BAD_IDS = new Set(['__proto__','constructor','prototype']);
+const validId = id => typeof id === 'string' && id.length >= 1 && id.length <= 64 && !BAD_IDS.has(id);
+
 export function createArena(mode, resume = {}) {
   if(EXPANSION_MODES.includes(mode)) return createExpansionArena(mode,resume);
   if(LEGACY_MODES.includes(mode)) return createLegacyArena(mode,resume,MAX_PLAYERS);
+  if(mode !== 'relay' && mode !== 'runner') throw new RangeError('Unsupported arena mode');
+  const safeResume = resume && typeof resume === 'object' && !Array.isArray(resume) ? resume : {};
   const players = new Map();
   const courseAt = cacheSegments();
-  let clock = 0, checkpoint = clamp(Number.isInteger(resume.checkpoint) ? resume.checkpoint : 0,0,LENGTH-1);
-  let hold = 0, relayTime = 0, relayStep = 0, serial = 0, complete = resume.complete === true;
+  let clock = 0, checkpoint = clamp(Number.isInteger(safeResume.checkpoint) ? safeResume.checkpoint : 0,0,LENGTH-1);
+  let hold = 0, relayTime = 0, relayStep = 0, serial = 0, complete = safeResume.complete === true;
   const spawn = (player, level) => {
     Object.assign(player,{x:level*SPAN+42,y:GROUND-BODY,vx:0,vy:0,ground:true,coyote:.12,
       pushed:false,support:null,buffer:0,respawnAt:null,runCheckpoint:level,spawnId:(player.spawnId || 0)+1});
   };
   function join(id) {
-    if (players.size >= MAX_PLAYERS || players.has(id)) return false;
+    if (!validId(id) || players.size >= MAX_PLAYERS || players.has(id)) return false;
     const leader = Math.max(0, ...Array.from(players.values(), player => player.runCheckpoint));
     const player = {id, role:serial++ % 2, input:neutral(), lastInput:clock, jumpQueued:false, actQueued:false, actUntil:0, best:0, cooldown:0};
     spawn(player,mode === 'runner' ? leader : Math.min(checkpoint,LENGTH-1));
@@ -207,6 +213,8 @@ export function createArena(mode, resume = {}) {
     }
   }
   function step(dt) {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+    dt = Math.min(dt, MAX_STEP_DT);
     clock+=dt;
     const party=[...players.values()];
     for (const p of party) {
@@ -234,19 +242,34 @@ export function createArena(mode, resume = {}) {
       })};
   }
   function predict(state,id) {
+    if(!state || typeof state !== 'object' || !Number.isFinite(state.clock) || !Array.isArray(state.players)) return null;
     clock=state.clock;
-    const party=state.players.map(player=>({...player,input:{...neutral(),link:player.link,jump:player.heldJump===true}}));
+    const party=state.players
+      .filter(p=>p && validId(p.id) && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map(player=>({
+        ...player,
+        vx:Number.isFinite(player.vx)?player.vx:0,
+        vy:Number.isFinite(player.vy)?player.vy:0,
+        coyote:Number.isFinite(player.coyote)?player.coyote:0,
+        buffer:Number.isFinite(player.buffer)?player.buffer:0,
+        cooldown:Number.isFinite(player.cooldown)?player.cooldown:0,
+        runCheckpoint:Number.isInteger(player.runCheckpoint)?clamp(player.runCheckpoint,0,100000):0,
+        input:{...neutral(),link:player.link===true,jump:player.heldJump===true},
+      }));
     const player=party.find(item=>item.id===id);
     if(!player || typeof player.ground!=='boolean') return null;
     const spawnId=player.spawnId;
     return {
       player,
       advance(dt,controls,jumpEdge=false){
-        if(!dt || player.spawnId!==spawnId || player.respawnAt!=null) return;
+        if(!Number.isFinite(dt) || dt<=0 || player.spawnId!==spawnId || player.respawnAt!=null) return;
+        dt = Math.min(dt, MAX_STEP_DT);
         clock+=dt;
+        const safeControls = controls && typeof controls === 'object' ? controls : neutral();
         const was=player.input.jump;
-        player.input={axis:controls.axis,jump:controls.jump,link:controls.link,act:false};
-        player.jumpQueued=jumpEdge || (controls.jump && !was);
+        player.input={axis:[-1,0,1].includes(safeControls.axis)?safeControls.axis:0,
+          jump:safeControls.jump===true,link:safeControls.link===true,act:false};
+        player.jumpQueued=jumpEdge || (player.input.jump && !was);
         const before={x:player.x,y:player.y};
         move(player,dt,party);
         if(player.spawnId!==spawnId) Object.assign(player,before);

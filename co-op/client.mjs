@@ -243,9 +243,11 @@ $('lobby').addEventListener('submit',event=>{
     publish();
   });
   connection.addEventListener('message',event=>{
-    if(socket!==connection) return;
-    const message=JSON.parse(event.data);
-    if(message.type==='welcome') id=message.id;
+    if(socket!==connection || typeof event.data !== 'string') return;
+    let message;
+    try { message=JSON.parse(event.data); } catch { return; }
+    if(!message || typeof message !== 'object' || Array.isArray(message)) return;
+    if(message.type==='welcome' && typeof message.id === 'string') id=message.id;
     else if(Array.isArray(message.players)){
       state=message;
       if(!document.hidden) motion.push(state,performance.now(),id);

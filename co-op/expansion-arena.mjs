@@ -69,12 +69,18 @@ function brawlMove(p,dt,input){
   if(ledge){p.y=ledge.y-body/2;p.vy=0;}
 }
 
+const BAD_IDS = new Set(['__proto__','constructor','prototype']);
+const validId = id => typeof id === 'string' && id.length >= 1 && id.length <= 64 && !BAD_IDS.has(id);
+const MAX_STEP_DT = 0.1;
+
 export function createExpansionArena(mode,resume={},capacity=getRoomCapacity(mode)){
+  if(!EXPANSION_MODES.includes(mode)) throw new RangeError('Unsupported expansion mode');
+  const safeResume = resume && typeof resume === 'object' && !Array.isArray(resume) ? resume : {};
   const players=new Map();
   const coop=mode==='gravity', tanks=mode==='tanks', brawl=mode==='brawl';
-  let checkpoint=coop?clamp(Number.isInteger(resume.checkpoint)?resume.checkpoint:0,0,gravitySize-1):0;
+  let checkpoint=coop?clamp(Number.isInteger(safeResume.checkpoint)?safeResume.checkpoint:0,0,gravitySize-1):0;
   const variant=()=>coop?gravityCourses[checkpoint].variant:(round-1)%gravitySize;
-  let complete=coop && resume.complete===true;
+  let complete=coop && safeResume.complete===true;
   let clock=0,round=1,winner=null,nextRound=0,projectiles=[];
   const bots={id:'opponent',bot:true,slot:1};
   function spawn(p,slot){
@@ -88,7 +94,7 @@ export function createExpansionArena(mode,resume={},capacity=getRoomCapacity(mod
       hearts:3,damage:0,spawnId:(p.spawnId||0)+1,protectedUntil:clock+.6});
   }
   function join(id){
-    if(players.has(id) || players.size>=capacity) return false;
+    if(!validId(id) || players.has(id) || players.size>=capacity) return false;
     const slot=Array.from({length:capacity},(_,i)=>i).find(i=>![...players.values()].some(p=>p.slot===i));
     const p={id,slot,score:0,input:blank(),lastInput:clock};
     spawn(p,slot);players.set(id,p);
@@ -223,6 +229,8 @@ export function createExpansionArena(mode,resume={},capacity=getRoomCapacity(mod
     }
   }
   function step(dt){
+    if(!Number.isFinite(dt) || dt<=0) return;
+    dt=Math.min(dt,MAX_STEP_DT);
     clock+=dt;
     const party=participants();
     if(!party.length) return;
@@ -247,17 +255,32 @@ export function createExpansionArena(mode,resume={},capacity=getRoomCapacity(mod
         polarity:p.polarity,cooldown:p.cooldown,open:coop?gateState(party,gravityCourses[checkpoint],p):undefined}))};
   }
   function predict(state,id){
-    const found=state.players.find(p=>p.id===id);
+    if(!state || typeof state !== 'object' || !Array.isArray(state.players)) return null;
+    if(coop && !gravityCourses[state.checkpoint]) return null;
+    const found=state.players.find(p=>p && p.id===id && Number.isFinite(p.x) && Number.isFinite(p.y));
     if(!found) return null;
-    const p={...found};
+    const p={
+      ...found,
+      vx:Number.isFinite(found.vx)?found.vx:0,
+      vy:Number.isFinite(found.vy)?found.vy:0,
+      kick:Number.isFinite(found.kick)?found.kick:0,
+      cooldown:Number.isFinite(found.cooldown)?found.cooldown:0,
+      polarity:found.polarity===-1?-1:1,
+      open:Array.isArray(found.open)?found.open:[],
+    };
     return {player:p,advance(dt,control,jumpEdge=false){
-      if(!dt || state.complete || state.winner || (coop && state.players.length<2)) return;
-      p.jumpQueued=jumpEdge || control.jump && !p.heldJump;
-      p.actQueued=control.act && !p.heldAct;
-      if(tanks) tankMove(p,dt,control);
-      else if(brawl) brawlMove(p,dt,control);
-      else gravMove(p,dt,control,state.checkpoint,coop,p.open,state.variant);
-      p.heldJump=control.jump;p.heldAct=control.act;
+      if(!Number.isFinite(dt) || dt<=0 || state.complete || state.winner || (coop && state.players.length<2)) return;
+      dt=Math.min(dt,MAX_STEP_DT);
+      const safe=control && typeof control==='object'?control:blank();
+      p.jumpQueued=jumpEdge || safe.jump===true && !p.heldJump;
+      p.actQueued=safe.act===true && !p.heldAct;
+      const clean={axis:[-1,0,1].includes(safe.axis)?safe.axis:0,
+        vertical:[-1,0,1].includes(safe.vertical)?safe.vertical:0,
+        jump:safe.jump===true,link:safe.link===true,act:safe.act===true};
+      if(tanks) tankMove(p,dt,clean);
+      else if(brawl) brawlMove(p,dt,clean);
+      else gravMove(p,dt,clean,state.checkpoint,coop,p.open,Number.isInteger(state.variant)?state.variant:0);
+      p.heldJump=clean.jump;p.heldAct=clean.act;
     }};
   }
   return {join,leave,input,step,snapshot,predict,get size(){return players.size;},get checkpoint(){return checkpoint;},get complete(){return complete;}};

@@ -67,12 +67,18 @@ function platformMovement(p,frames,course,previous,ledges,open,party) {
       overlap(p.x+5,size-10,s.x,s.x+s.w) && p.y+size-4>s.y && p.y<s.y+s.h)) p.alive=false;
 }
 
+const BAD_IDS = new Set(['__proto__','constructor','prototype']);
+const validId = id => typeof id === 'string' && id.length >= 1 && id.length <= 64 && !BAD_IDS.has(id);
+const MAX_STEP_DT = 0.1;
+
 export function createLegacyArena(mode,resume={},capacity=6) {
+  if(!LEGACY_MODES.includes(mode)) throw new RangeError('Unsupported legacy mode');
+  const safeResume = resume && typeof resume === 'object' && !Array.isArray(resume) ? resume : {};
   const players=new Map();
   const platform=mode==='platform';
   let clock=0, round=0, nextRound=2, nextObstacle=0, obstacles=[];
-  let level=clamp(Number.isInteger(resume.checkpoint) ? resume.checkpoint : 0,0,platformLevels.length-1);
-  let complete=resume.complete===true && platform;
+  let level=clamp(Number.isInteger(safeResume.checkpoint) ? safeResume.checkpoint : 0,0,platformLevels.length-1);
+  let complete=safeResume.complete===true && platform;
   let levelStart=0, spawnLedge=0, switchCount=0, collected=new Set();
   let ledges=platformLevels[level].ledges;
   const resetPlatform=p=>resetPlayer(p,ledges[spawnLedge],spawnLedge);
@@ -81,7 +87,7 @@ export function createLegacyArena(mode,resume={},capacity=6) {
     for (const p of players.values()) {resetPlayer(p);p.score=0;}
   }
   function join(id){
-    if (players.size>=capacity || players.has(id)) return false;
+    if (!validId(id) || players.size>=capacity || players.has(id)) return false;
     const player={id,input:blankInput(),jumpQueued:false,actQueued:false,lastInput:clock,score:0,best:0};
     if(platform) resetPlatform(player);
     else resetPlayer(player,null,0,clock+(nextRound===null ? .85 : 0));
@@ -163,6 +169,8 @@ export function createLegacyArena(mode,resume={},capacity=6) {
     }
   }
   function step(dt){
+    if(!Number.isFinite(dt) || dt<=0) return;
+    dt=Math.min(dt,MAX_STEP_DT);
     clock+=dt;
     const party=[...players.values()];
     if(!party.length) return;
@@ -183,22 +191,38 @@ export function createLegacyArena(mode,resume={},capacity=6) {
       })};
   }
   function predict(state,id){
-    const party=state.players.map(p=>({...p,input:{...blankInput(),link:p.link,jump:p.heldJump===true}}));
+    if(!state || typeof state !== 'object' || !Number.isFinite(state.clock) || !Array.isArray(state.players)) return null;
+    const course=platformLevels[state.checkpoint];
+    if(platform && (!course || !Number.isFinite(state.levelStart))) return null;
+    const party=state.players
+      .filter(p=>p && validId(p.id) && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map(p=>({
+        ...p,
+        vx:Number.isFinite(p.vx)?p.vx:0,
+        velocity:Number.isFinite(p.velocity)?p.velocity:0,
+        coyote:Number.isFinite(p.coyote)?p.coyote:0,
+        buffer:Number.isFinite(p.buffer)?p.buffer:0,
+        jumps:Number.isInteger(p.jumps)?p.jumps:0,
+        ride:Number.isInteger(p.ride)?p.ride:-1,
+        input:{...blankInput(),link:p.link===true,jump:p.heldJump===true},
+      }));
     const player=party.find(p=>p.id===id);
     if(!player) return null;
-    const course=platformLevels[state.checkpoint];
     let elapsed=state.clock;
     return {player,advance(dt,controls,jumpEdge=false){
-      if(dt<=0 || !player.alive || state.complete || (!platform && state.countdown)) return;
+      if(!Number.isFinite(dt) || dt<=0 || !player.alive || state.complete || (!platform && state.countdown)) return;
+      dt=Math.min(dt,MAX_STEP_DT);
       const previous=elapsed;
       elapsed+=dt;
+      const safe=controls && typeof controls==='object'?controls:blankInput();
       const held=player.input.jump;
-      player.input={...controls};
-      player.jumpQueued=jumpEdge || (controls.jump && !held);
+      player.input={axis:[-1,0,1].includes(safe.axis)?safe.axis:0,
+        jump:safe.jump===true,link:safe.link===true,act:safe.act===true};
+      player.jumpQueued=jumpEdge || (player.input.jump && !held);
       if(platform) {
         const at=time=>course.ledges.map(p=>ledgeAt(p,(time-state.levelStart)*60));
         const before={x:player.x,y:player.y};
-        platformMovement(player,dt*60,course,at(previous),at(elapsed),state.switchCount>=course.switches.length,party);
+        platformMovement(player,dt*60,course,at(previous),at(elapsed),(state.switchCount||0)>=course.switches.length,party);
         if(!player.alive) Object.assign(player,before);
       }else jumpMovement(player,dt*60,[],elapsed);
     }};

@@ -5,7 +5,11 @@ const STALE_AFTER = 650;
 const blend = (a,b,t) => a+(b-a)*t;
 const clamp = (value,low,high) => Math.min(high,Math.max(low,value));
 
+const ALL_MODES = new Set(['relay','runner','jump','platform','gravity','tanks','brawl','comets']);
+
 function curve(a,b,va,vb,duration,t){
+  if(!Number.isFinite(a) || !Number.isFinite(b)) return Number.isFinite(b) ? b : (Number.isFinite(a) ? a : 0);
+  if(!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(t)) return b;
   if(!Number.isFinite(va) || !Number.isFinite(vb)) return blend(a,b,t);
   const t2=t*t, t3=t2*t;
   const value=(2*t3-3*t2+1)*a+(t3-2*t2+t)*va*duration+
@@ -43,27 +47,41 @@ export function createMotion() {
   }
 
   function track(sequence,now) {
+    if(!Number.isSafeInteger(sequence) || sequence<=0 || !Number.isFinite(now)) return;
     sent.set(sequence,{now,controls});
     if(sent.size>64) sent.delete(sent.keys().next().value);
   }
 
   function control(next,now) {
-    if (next.axis===controls.axis && next.jump===controls.jump && next.link===controls.link && next.vertical===controls.vertical && next.act===controls.act) return;
-    const jump=next.jump && !controls.jump;
+    if(!next || typeof next !== 'object' || !Number.isFinite(now)) return;
+    const clean = {
+      axis:[-1,0,1].includes(next.axis)?next.axis:0,
+      vertical:[-1,0,1].includes(next.vertical)?next.vertical:0,
+      jump:next.jump===true,
+      link:next.link===true,
+      act:next.act===true,
+    };
+    if (clean.axis===controls.axis && clean.jump===controls.jump && clean.link===controls.link && clean.vertical===controls.vertical && clean.act===controls.act) return;
+    const jump=clean.jump && !controls.jump;
     queuedJump ||= jump;
-    controls=next;
+    controls=clean;
     changes.push({now,controls,jump});
     if(changes.length>40) changes.shift();
   }
 
   function push(state,now,id) {
+    if(!state || typeof state !== 'object' || !ALL_MODES.has(state.mode) ||
+       !Number.isFinite(state.clock) || !Number.isFinite(now) || !Array.isArray(state.players)) return;
+    const validPlayers = state.players.filter(p =>
+      p && typeof p.id === 'string' && p.id.length <= 64 && Number.isFinite(p.x) && Number.isFinite(p.y));
+    const cleanState = validPlayers.length === state.players.length ? state : {...state, players: validPlayers};
     const previous=history.at(-1);
     const gap=previous ? now-previous.now : 0;
-    if (previous && (state.clock<previous.state.clock || state.mode!==previous.state.mode ||
-        state.checkpoint!==previous.state.checkpoint || gap>1000)) clearFrames();
+    if (previous && (cleanState.clock<previous.state.clock || cleanState.mode!==previous.state.mode ||
+        cleanState.checkpoint!==previous.state.checkpoint || gap>1000)) clearFrames();
 
-    const frame={state,now,players:new Map(state.players.map(p=>[p.id,p]))};
-    if (history.at(-1)?.state.clock===state.clock) history.pop();
+    const frame={state:cleanState,now,players:new Map(cleanState.players.map(p=>[p.id,p]))};
+    if (history.at(-1)?.state.clock===cleanState.clock) history.pop();
     else if(gap>0) delay=blend(delay,clamp(gap+45,BASE_DELAY,235),gap+45>delay?.35:.10);
     history.push(frame);
     if(history.length>12) history.shift();
@@ -91,7 +109,7 @@ export function createMotion() {
       expectedX=prediction.player.x+offsetX*decay;
       expectedY=prediction.player.y+offsetY*decay;
     }
-    prediction=createArena(state.mode,state).predict(state,id);
+    prediction=createArena(cleanState.mode,cleanState).predict(cleanState,id);
     predictedAt=now;
     // A confirmed respawn or room transition always wins over local prediction.
     if(!sameSpawn || confirmedFall || !newAck){
@@ -119,6 +137,7 @@ export function createMotion() {
   }
 
   function sample(now,id,legacyAxis=controls.axis) {
+    if (!Number.isFinite(now)) return null;
     const newest=history.at(-1);
     if (!newest) return null;
     const {state}=newest;
@@ -169,7 +188,7 @@ export function createMotion() {
       const va=Number.isFinite(a.velocity)?a.velocity*60:a.vy;
       const vb=Number.isFinite(b.velocity)?b.velocity*60:b.vy;
       const lead=player.ground && player.respawnAt==null ? Math.max(0,remoteAt-state.clock) : 0;
-      const targetX=curve(a.x,b.x,a.vx,b.vx,span,progress)+(player.vx || 0)*lead;
+      const targetX=curve(a.x,b.x,a.vx,b.vx,span,progress)+(Number.isFinite(player.vx)?player.vx:0)*lead;
       const previous=remotePositions.get(player.id);
       const correcting=previous && previous.spawnId===player.spawnId &&
         (previous.lead>0 && lead===0 || previous.correcting && Math.abs(previous.x-targetX)>.6);
