@@ -11,9 +11,9 @@
     <select id="language" aria-label="Language"><option value="zh">中文</option><option value="en">English</option><option value="ru">Русский</option><option value="ja">日本語</option></select>
   </header>
   <form id="lobby">
-    <label><span id="room-label">Room code</span><input id="room" pattern="[a-z0-9\-]{3,24}" maxlength="24" value="starlight" required autocomplete="off"></label>
+    <label><span id="room-label">Room code</span><input id="room" pattern="[a-z0-9\-]{3,24}" maxlength="24" value="starlight" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="text"></label>
     <label><span id="mode-label">Mode</span><select id="mode"><option value="relay">Constellation Relay</option><option value="runner">Endless Run</option><option value="jump">Jump Race</option><option value="platform">Platform Co-op</option><option value="gravity">Opposite Orbits</option><option value="tanks">Ricochet Garage</option><option value="brawl">Bell Tower Brawl</option><option value="comets">Comet Circuit</option></select></label>
-    <button id="join">Join</button><button id="invite" type="button" hidden>Copy invite</button>
+    <button id="join">Join</button><button id="reconnect" type="button" hidden>Reconnect</button><button id="invite" type="button" hidden>Copy invite</button>
   </form>
   <nav id="legacy-games" aria-label="Classic single-player games">
     <span id="legacy-label">Classic single-player games</span>

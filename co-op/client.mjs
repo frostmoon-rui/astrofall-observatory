@@ -9,6 +9,13 @@ const $ = id => document.getElementById(id);
 const params=new URLSearchParams(location.search);
 const apacRoom=params.get('region')==='apac';
 const networkLabels={zh:'亚太测试 · 输入确认',en:'Asia-Pacific trial · Input confirmation',ru:'Тест АТР · Подтверждение ввода',ja:'アジア太平洋テスト · 入力の確認'};
+const reconnectCopy={
+  en:['Reconnect','Reconnecting… ({n}/{max})','Offline. Waiting for network…','Room code must be 3–24 lowercase letters, digits, or hyphens.'],
+  zh:['重新连接','正在重连…（{n}/{max}）','当前离线，等待网络恢复…','房间码需为 3–24 位小写字母、数字或连字符。'],
+  ru:['Переподключиться','Переподключение… ({n}/{max})','Нет сети. Ожидаем подключения…','Код комнаты: 3–24 строчные буквы, цифры или дефис.'],
+  ja:['再接続','再接続中…（{n}/{max}）','オフラインです。通信の回復を待っています…','部屋コードは 3〜24 文字の英小文字・数字・ハイフンです。'],
+};
+const RECONNECT_DELAYS_MS=[1000,2000,4000,8000];
 const copy = {
   en:['Observatory Co-op','Room code','Mode','Constellation Relay','Endless Run','Join','Copy invite','Link','Act',
     'Choose a room. Anyone with its code can join.', 'Connecting…','Room unavailable. Check the connection or try a different code.',
@@ -78,6 +85,7 @@ const gateCopy={
 const requestedLocale=params.get('lang') || document.documentElement.dataset.locale;
 let lang=Object.hasOwn(copy,requestedLocale)?requestedLocale:'en';
 let socket,id,state,sequence=0;
+let desiredSession=null,manualDisconnect=false,reconnectTimer=0,reconnectAttempts=0,statusOverride='';
 const canvas=$('game'), ctx=canvas.getContext('2d',{alpha:false});
 const motion=createMotion(), courseAt=cacheSegments();
 let runnerWaiting=false, actRelease=0, action=0, linkLatched=false;
@@ -104,6 +112,7 @@ function applyLanguage(){
   for(const [index,mode] of LEGACY_MODES.entries()) $('mode').querySelector('option[value="'+mode+'"]').textContent=legacyModes[lang][index];
   $('relay-act').textContent=text(8);
   $('link-toggle').textContent=text(7);
+  if($('reconnect')) $('reconnect').textContent=reconnectCopy[lang][0];
   for(const mode of EXPANSION_MODES) $('mode').querySelector('option[value="'+mode+'"]').textContent=expansionText[lang][mode][0];
   $('language').value=lang; document.title=text(0);
   const [label,jump,platform]=legacyLabels[lang];
@@ -219,15 +228,61 @@ for(const button of document.querySelectorAll('[data-input]')){
   button.addEventListener('contextmenu',event=>event.preventDefault());
 }
 
-$('lobby').addEventListener('submit',event=>{
-  event.preventDefault(); clear(); socket?.close();
-  const mode=$('mode').value, room=$('room').value.trim().toLowerCase();
+function normalizeRoomCode(raw){
+  return String(raw||'').trim().toLowerCase().replace(/[^a-z0-9-]/g,'').slice(0,24);
+}
+function cancelReconnect(){
+  if(reconnectTimer){clearTimeout(reconnectTimer);reconnectTimer=0;}
+}
+function setStatusNote(msg){
+  statusOverride=msg||'';
+  if(statusOverride && $('status')){
+    $('status').textContent=statusOverride;
+    prevStatus=statusOverride;
+  }
+}
+function scheduleReconnect(){
+  cancelReconnect();
+  if(!desiredSession || manualDisconnect) return;
+  if($('reconnect')) $('reconnect').hidden=false;
+  if(typeof navigator!=='undefined' && navigator.onLine===false){
+    setStatusNote(reconnectCopy[lang][2]);
+    return;
+  }
+  if(reconnectAttempts>=RECONNECT_DELAYS_MS.length){
+    statusOverride='';
+    status=11;
+    nextHud=0;
+    scheduleDraw();
+    return;
+  }
+  const delay=RECONNECT_DELAYS_MS[reconnectAttempts];
+  reconnectAttempts++;
+  const msg=reconnectCopy[lang][1].replace('{n}',String(reconnectAttempts)).replace('{max}',String(RECONNECT_DELAYS_MS.length));
+  setStatusNote(msg);
+  reconnectTimer=setTimeout(()=>{
+    reconnectTimer=0;
+    if(desiredSession && !manualDisconnect) connectToRoom(desiredSession.mode,desiredSession.room,true);
+  },delay);
+}
+function connectToRoom(mode,room,isRetry=false){
+  cancelReconnect();
+  clear();
+  if(socket){
+    const prev=socket;
+    socket=null;
+    prev.close();
+  }
+  desiredSession={mode,room};
+  manualDisconnect=false;
+  if(!isRetry) reconnectAttempts=0;
   document.querySelector('main').dataset.mode=mode;
-  if(!/^[a-z0-9-]{3,24}$/.test(room)) return;
-  status=10;state=null;id=null;lastPulse=-Infinity;previousCameraTime=0;
+  status=10;statusOverride='';state=null;id=null;sequence=0;lastPulse=-Infinity;previousCameraTime=0;
   motion.reset();
+  if($('invite')) $('invite').hidden=true;
+  if($('reconnect')) $('reconnect').hidden=true;
+  nextHud=0;
   scheduleDraw();
-  $('invite').hidden=true;
   const target=new URL(relativePath+'socket/'+mode+'/'+room,location.origin);
   target.protocol=location.protocol==='https:'?'wss:':'ws:';
   if(apacRoom) target.searchParams.set('region','apac');
@@ -235,12 +290,18 @@ $('lobby').addEventListener('submit',event=>{
   socket=connection;
   connection.addEventListener('open',()=>{
     if(socket!==connection) return;
+    reconnectAttempts=0;
+    cancelReconnect();
+    statusOverride='';
     params.set('room',room);params.set('mode',mode);params.set('lang',lang);
     history.replaceState(null,'','?'+params);
     $('invite').hidden=false;
+    if($('reconnect')) $('reconnect').hidden=true;
     $('legacy-games').hidden=true;
     document.activeElement?.blur();
+    nextHud=0;
     publish();
+    scheduleDraw();
   });
   connection.addEventListener('message',event=>{
     if(socket!==connection || typeof event.data !== 'string') return;
@@ -254,13 +315,58 @@ $('lobby').addEventListener('submit',event=>{
     }
     scheduleDraw();
   });
+  connection.addEventListener('error',()=>{});
   connection.addEventListener('close',()=>{
     if(socket!==connection) return;
-    status=11;state=null;id=null;$('invite').hidden=true;
+    socket=null;
+    clear();
+    status=11;state=null;id=null;sequence=0;
+    $('invite').hidden=true;
     $('legacy-games').hidden=false;
     motion.reset();
+    if(!manualDisconnect && desiredSession){
+      scheduleReconnect();
+    } else if($('reconnect')) {
+      $('reconnect').hidden=true;
+    }
+    nextHud=0;
     scheduleDraw();
   });
+}
+
+$('room').addEventListener('input',()=>{
+  const cleaned=normalizeRoomCode($('room').value);
+  if($('room').value!==cleaned) $('room').value=cleaned;
+});
+if($('reconnect')) $('reconnect').addEventListener('click',()=>{
+  if(!desiredSession) return;
+  reconnectAttempts=0;
+  connectToRoom(desiredSession.mode,desiredSession.room,false);
+});
+window.addEventListener('offline',()=>{
+  if(desiredSession && !state) setStatusNote(reconnectCopy[lang][2]);
+});
+window.addEventListener('online',()=>{
+  if(desiredSession && !socket && !manualDisconnect){
+    reconnectAttempts=0;
+    connectToRoom(desiredSession.mode,desiredSession.room,false);
+  }
+});
+window.addEventListener('pagehide',()=>{
+  manualDisconnect=true;
+  cancelReconnect();
+  clear();
+});
+
+$('lobby').addEventListener('submit',event=>{
+  event.preventDefault();
+  const mode=$('mode').value, room=normalizeRoomCode($('room').value);
+  $('room').value=room;
+  if(!/^[a-z0-9-]{3,24}$/.test(room)){
+    setStatusNote(reconnectCopy[lang][3]);
+    return;
+  }
+  connectToRoom(mode,room,false);
 });
 $('invite').addEventListener('click',async ()=>{
   try {await navigator.clipboard.writeText(location.href);}
@@ -380,7 +486,7 @@ function draw(now){
     state
     ? `${players.length}/6 ${text(12)} · ${layout==='runner' ? text(17)+' '+Math.floor((me?.best||0)/10)+' m' :
       `${state.checkpoint+1}/${LENGTH}`+(type==='relay' && state.relayTime ? ' · '+Math.ceil(state.relayTime)+' s · '+(state.relayStep+1) : '')}`
-    : text(status);
+    : (statusOverride || text(status));
   const isRelayStation=layout==='relay' && type==='relay' && !state.complete;
   const actButton=$('relay-act');
   const extraWords=expansionText[lang];
