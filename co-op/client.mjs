@@ -16,6 +16,13 @@ const reconnectCopy={
   ja:['再接続','再接続中…（{n}/{max}）','オフラインです。通信の回復を待っています…','部屋コードは 3〜24 文字の英小文字・数字・ハイフンです。'],
 };
 const RECONNECT_DELAYS_MS=[1000,2000,4000,8000];
+const RECONNECT_JITTER_RATIO=0.15;
+function reconnectDelayWithJitter(baseMs,randFn=Math.random){
+  const raw=typeof randFn==='function'?Number(randFn()):0.5;
+  const unit=Number.isFinite(raw)?Math.min(1,Math.max(0,raw)):0.5;
+  const factor=1+(unit*2-1)*RECONNECT_JITTER_RATIO;
+  return Math.max(250,Math.round(baseMs*factor));
+}
 const copy = {
   en:['Observatory Co-op','Room code','Mode','Constellation Relay','Endless Run','Join','Copy invite','Link','Act',
     'Choose a room. Anyone with its code can join.', 'Connecting…','Room unavailable. Check the connection or try a different code.',
@@ -256,7 +263,7 @@ function scheduleReconnect(){
     scheduleDraw();
     return;
   }
-  const delay=RECONNECT_DELAYS_MS[reconnectAttempts];
+  const delay=reconnectDelayWithJitter(RECONNECT_DELAYS_MS[reconnectAttempts]);
   reconnectAttempts++;
   const msg=reconnectCopy[lang][1].replace('{n}',String(reconnectAttempts)).replace('{max}',String(RECONNECT_DELAYS_MS.length));
   setStatusNote(msg);
@@ -348,6 +355,17 @@ window.addEventListener('offline',()=>{
 });
 window.addEventListener('online',()=>{
   if(desiredSession && !socket && !manualDisconnect){
+    reconnectAttempts=0;
+    connectToRoom(desiredSession.mode,desiredSession.room,false);
+  }
+});
+document.addEventListener('visibilitychange',()=>{
+  const isVisible=document.visibilityState==='visible' || (document.visibilityState===undefined && !document.hidden);
+  if(!isVisible || !desiredSession || manualDisconnect) return;
+  if(typeof navigator!=='undefined' && navigator.onLine===false) return;
+  const closed=!socket || socket.readyState===WebSocket.CLOSED;
+  if(closed){
+    cancelReconnect();
     reconnectAttempts=0;
     connectToRoom(desiredSession.mode,desiredSession.room,false);
   }

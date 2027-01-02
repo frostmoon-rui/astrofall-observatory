@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
-function createCoopHarness({ onLine = true, locale = 'en' } = {}) {
+function createCoopHarness({ onLine = true, locale = 'en', random = () => 0.5 } = {}) {
   const source = read('co-op/client.mjs')
     .replace(/^import[^\n]+\n/gm, '')
     .replace(/scheduleDraw\(\);\s*$/, '');
@@ -98,6 +98,19 @@ function createCoopHarness({ onLine = true, locale = 'en' } = {}) {
   }
 
   const nav = { onLine };
+  const doc = {
+    hidden: false,
+    visibilityState: 'visible',
+    activeElement: null,
+    documentElement: { lang: locale, dataset: { locale } },
+    getElementById: getEl,
+    querySelector(sel) { return sel === 'main' ? mainEl : makeEl(); },
+    querySelectorAll() { return []; },
+    createElement() { return makeEl(); },
+    addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
+    dispatch(type) { for (const fn of docListeners[type] || []) fn(); },
+  };
+  const mathProxy = Object.assign(Object.create(Math), { random });
   const context = {
     URL,
     URLSearchParams,
@@ -108,7 +121,7 @@ function createCoopHarness({ onLine = true, locale = 'en' } = {}) {
     String,
     Number,
     Boolean,
-    Math,
+    Math: mathProxy,
     JSON,
     RegExp,
     Error,
@@ -117,16 +130,7 @@ function createCoopHarness({ onLine = true, locale = 'en' } = {}) {
     navigator: nav,
     performance: { now: () => 1000 },
     WebSocket: FakeWebSocket,
-    document: {
-      hidden: false,
-      activeElement: null,
-      documentElement: { lang: locale, dataset: { locale } },
-      getElementById: getEl,
-      querySelector(sel) { return sel === 'main' ? mainEl : makeEl(); },
-      querySelectorAll() { return []; },
-      createElement() { return makeEl(); },
-      addEventListener(type, fn) { (docListeners[type] ||= []).push(fn); },
-    },
+    document: doc,
     window: {
       addEventListener(type, fn) { (winListeners[type] ||= []).push(fn); },
       dispatch(type) { for (const fn of winListeners[type] || []) fn(); },
@@ -179,6 +183,7 @@ function createCoopHarness({ onLine = true, locale = 'en' } = {}) {
     sockets,
     timers,
     nav,
+    document: doc,
     window: context.window,
     getResetCalls: () => resetCalls,
     runNextTimer() {
@@ -276,4 +281,71 @@ test('co-op retries unexpected disconnects with bounded backoff, resets seq, and
   h.nav.onLine = true;
   h.window.dispatch('online');
   assert.equal(h.sockets.length, 7);
+});
+
+test('co-op visibilitychange reconnects when returning to foreground unless manually disconnected', () => {
+  const h = createCoopHarness({ locale: 'en', onLine: true });
+  h.getEl('room').value = 'aurora-9';
+  h.getEl('lobby').dispatch('submit', { preventDefault() {} });
+  const ws0 = h.sockets[0];
+  ws0.emit('open');
+
+  // Returning to foreground while socket is still open does NOT disrupt the live session
+  h.document.hidden = true;
+  h.document.visibilityState = 'hidden';
+  h.document.dispatch('visibilitychange');
+  h.document.hidden = false;
+  h.document.visibilityState = 'visible';
+  h.document.dispatch('visibilitychange');
+  assert.equal(h.sockets.length, 1);
+
+  // Drop while backgrounded -> pending backoff timer -> returning to foreground resets backoff & reconnects immediately
+  h.document.hidden = true;
+  h.document.visibilityState = 'hidden';
+  ws0.emit('close', { wasClean: false });
+  assert.equal(h.pendingTimers().length, 1);
+  h.document.hidden = false;
+  h.document.visibilityState = 'visible';
+  h.document.dispatch('visibilitychange');
+  assert.equal(h.pendingTimers().length, 0);
+  assert.equal(h.sockets.length, 2);
+
+  // After manual pagehide disconnect, returning to foreground must NOT auto-reconnect
+  h.window.dispatch('pagehide');
+  h.sockets[1].emit('close', { wasClean: true });
+  h.document.visibilityState = 'visible';
+  h.document.dispatch('visibilitychange');
+  assert.equal(h.sockets.length, 2);
+});
+
+test('co-op reconnect jitter stays bounded within +/-15% and all 4 locales remain complete without innerHTML', () => {
+  const low = createCoopHarness({ locale: 'ja', random: () => 0 });
+  low.getEl('room').value = 'star-1';
+  low.getEl('lobby').dispatch('submit', { preventDefault() {} });
+  low.sockets[0].emit('open');
+  const expectedLow = [850, 1700, 3400, 6800];
+  for (let i = 0; i < expectedLow.length; i++) {
+    low.sockets[i].emit('close', { wasClean: false });
+    assert.equal(low.runNextTimer(), expectedLow[i]);
+  }
+
+  const high = createCoopHarness({ locale: 'ru', random: () => 1 });
+  high.getEl('room').value = 'star-2';
+  high.getEl('lobby').dispatch('submit', { preventDefault() {} });
+  high.sockets[0].emit('open');
+  const expectedHigh = [1150, 2300, 4600, 9200];
+  for (let i = 0; i < expectedHigh.length; i++) {
+    high.sockets[i].emit('close', { wasClean: false });
+    assert.equal(high.runNextTimer(), expectedHigh[i]);
+  }
+
+  const clientSrc = read('co-op/client.mjs');
+  assert.equal(clientSrc.includes('innerHTML'), false, 'co-op client must not use innerHTML');
+  const copyBlock = clientSrc.match(/const reconnectCopy=\{([\s\S]*?)\};/);
+  assert.ok(copyBlock, 'missing reconnectCopy table');
+  for (const loc of ['en', 'zh', 'ru', 'ja']) {
+    const m = copyBlock[1].match(new RegExp(`${loc}:\\[([^\\]]+)\\]`));
+    assert.ok(m, `missing reconnectCopy locale ${loc}`);
+    assert.equal([...m[1].matchAll(/'([^']+)'/g)].length, 4);
+  }
 });
